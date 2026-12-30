@@ -1,10 +1,8 @@
 import React, { useState } from "react";
 import { customerPhone, digits, fmt, normalizePhone, productList, shortArea } from "./logic.js";
-import { legInfo, fmtDuration, tmapNaviUrl } from "./tmapRoute.js";
+import { legInfo, fmtDuration, tmapNaviUrl, tmapPlaceUrl } from "./tmapRoute.js";
 import {documentTypeLabel, documentSpecificFields} from './documentTypes.js';
 
-const tmap = (address) =>
-  "tmap://search?name=" + encodeURIComponent(address || "");
 const nowTime = () => new Date().toTimeString().slice(0, 5);
 
 export default function DriveView({ day, calc, onStart, onCancelStart, onBack, onUpdate, onOpenDocument, onCopy }) {
@@ -73,7 +71,7 @@ export default function DriveView({ day, calc, onStart, onCancelStart, onBack, o
           <span className="drive-eyebrow">배송 완료</span>
           <h2>오늘 {day.list.length}곳을 모두 마쳤어요</h2>
           <p>마지막 배송 완료 {day.list.at(-1)?.doneAt || ""}</p>
-          <a className="btn primary" href={tmap(day.end)}>
+          <a className="btn primary" href={tmapPlaceUrl(day.end)}>
             귀가 길안내
           </a>
           <button className="big" onClick={() => setViewIdx(day.list.length - 1)}>

@@ -205,3 +205,9 @@ test('같은 건물이라도 동·호수까지 같아야 이동 0분이다', asy
   assert.equal(sameBuildingMin(at('경기도 광주시 예시대로 200, 101-101 (사아동)'), at('경기도 광주시 예시대로 200, 101-201 (사아동)')), 1);
   assert.equal(sameBuildingMin(at('경기도 광주시 예시대로 200 (사아동)'), at('경기도 광주시 예시대로 200, 101-201')), 3);
 });
+
+test('귀가 길안내는 괄호 붙은 장소 이름을 그대로 검색하지 않는다', async () => {
+  const {tmapPlaceUrl} = await import('./tmapRoute.js');
+  const url = tmapPlaceUrl('예시차고지 (경기 안산시 상록구 보기1길 5)');
+  assert.equal(decodeURIComponent(url.split('name=')[1]), '경기 안산시 상록구 보기1길 5');
+});

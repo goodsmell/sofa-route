@@ -437,6 +437,27 @@ export async function geocodeDay(day, key, fetcher = fetch) {
   return {start: found.start, end: found.end, pos, cache, missing: found.missing};
 }
 
+// 이미 찾아 둔 좌표(지도·코스 계산 때 저장)를 네트워크 없이 꺼낸다. 출발·귀가 장소처럼 좌표를 따로 들고 있지 않을 때 쓴다.
+export function cachedPoint(address) {
+  if (typeof localStorage === 'undefined') return null;
+  const cache = storage.get(GEO_CACHE);
+  for (const candidate of searchCandidates(address)) {
+    if (candidate.approx) continue;
+    const point = cache[candidate.kind + ':' + candidate.q + ':' + (candidate.region || '')];
+    if (point && Number.isFinite(point.lat) && Number.isFinite(point.lng)) return point;
+  }
+  return null;
+}
+
+// 귀가·출발 장소 길안내: "예시차고지 (경기 안산시 상록구 보기1길 5)" 같은 값을 그대로 검색하면
+// T맵이 못 알아듣는다. 좌표가 있으면 좌표로, 없으면 괄호 안 도로명 주소로 연다.
+export function tmapPlaceUrl(place) {
+  const text = String(place || '').trim();
+  const point = cachedPoint(text);
+  const name = text.split('(')[0].trim() || mapAddress(text);
+  return tmapNaviUrl({name, addr: text, lat: point?.lat, lng: point?.lng});
+}
+
 // T맵 길안내 링크. 좌표와 앱키가 있으면 공식 길안내 URL(goalx=경도, goaly=위도)로 바로 경로 안내를 열고,
 // 없으면 주소 검색으로 연다.
 export function tmapNaviUrl(stop) {
@@ -445,13 +466,13 @@ export function tmapNaviUrl(stop) {
     key = localStorage.getItem("sofa-route-tmap-key-v1") || "";
   } catch {}
   if (!key || !Number.isFinite(stop?.lat) || !Number.isFinite(stop?.lng))
-    return "tmap://search?name=" + encodeURIComponent(stop?.addr || "");
+    return "tmap://search?name=" + encodeURIComponent(mapAddress(stop?.addr) || stop?.addr || "");
   const q = new URLSearchParams({
     appKey: key,
     goalname: stop.name || stop.addr || "목적지",
     goalx: String(stop.lng),
     goaly: String(stop.lat),
-    goaladdr: stop.addr || "",
+    goaladdr: mapAddress(stop.addr) || stop.addr || "",
   });
   return "https://apis.openapi.sk.com/tmap/app/routes?" + q.toString().replace(/\+/g, "%20");
 }

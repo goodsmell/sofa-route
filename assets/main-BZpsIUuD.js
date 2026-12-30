@@ -1,0 +1,1 @@
+import{f as e,j as r,A as t}from"./styles-BrcVpK1U.js";e.createRoot(document.getElementById("root")).render(r.jsx(t,{}));"serviceWorker"in navigator&&window.addEventListener("load",()=>navigator.serviceWorker.register("/sofa-route/sw.js").catch(()=>{}));
