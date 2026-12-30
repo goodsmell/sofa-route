@@ -1,5 +1,6 @@
 import { legInfo, fmtDuration, routeTotals, GEO_VERSION, invalidateAddress } from "./tmapRoute.js";
 import { workMin } from "./timeRules.js";
+import { isMasked, needsCheck, nameMatches, unmaskCustomer } from "./unmask.js";
 import {documentTypeLabel, documentDateLabel, documentAddressLabel, documentSpecificFields} from './documentTypes.js';
 export { workMin } from "./timeRules.js";
 export const KEY = "sofa-route-v1",
@@ -341,6 +342,16 @@ const sameOrder = (a, b) => {
   return !no(a.orderNo) || !no(b.orderNo) || no(a.orderNo) === no(b.orderNo);
 };
 const same = (a, b) => {
+  // 이름·주소가 가려졌거나 숫자가 빠졌으면 다른 집도 똑같아 보인다. 주문번호가 같을 때만 같은 의뢰서로 본다.
+  if (needsCheck(a) || needsCheck(b)) {
+    const no = (x) => String(x.orderNo || "").replace(/\D/g, "");
+    return (
+      !!no(a) &&
+      no(a) === no(b) &&
+      (!a.documentType || !b.documentType || a.documentType === b.documentType) &&
+      (nameMatches(a.name, b.name) || nameMatches(b.name, a.name) || a.name === b.name)
+    );
+  }
   const clean = (x) => String(x || "").replace(/[^가-힣0-9]/g, "");
   return (
     sameOrder(a, b) &&
@@ -381,7 +392,9 @@ export function mergeCustomer(day, c) {
   if (c.elevatorKnown) found.elevatorKnown = true;
   if (c.ladderKnown && !found.ladderKnown) { found.ladderKnown = true; found.ladderNeeded = !!c.ladderNeeded; }
   if (c.imageId) found.imageId = c.imageId;
-  if (c.addr && c.addr.length > (found.addr || "").length) found.addr = c.addr;
+  if (isMasked(found.name) && c.name && !isMasked(c.name)) found.name = c.name;
+  if (c.addr && (isMasked(found.addr) ? !isMasked(c.addr) : !isMasked(c.addr) && c.addr.length > (found.addr || "").length))
+    found.addr = c.addr;
   if (c.slot && (c.source === "form" || c.slot !== "any")) found.slot = c.slot;
   if (c.memo && !found.memo?.includes(c.memo))
     found.memo = [found.memo, c.memo].filter(Boolean).join(" · ");
@@ -394,11 +407,19 @@ export function mergeCustomer(day, c) {
 export const onePlace = (forms) =>
   new Set(forms.map((item) => String(item.addr || "").replace(/[^가-힣0-9]/g, ""))).size === 1;
 export function applyPhotoImports(day, items) {
-  const forms = items.filter((item) => item.source === "form");
   const contacts = items.filter((item) => item.source === "list");
+  const reveal = (item) => {
+    const { unmasked, ...rest } = unmaskCustomer(item, contacts);
+    return rest;
+  };
+  const forms = items.filter((item) => item.source === "form").map(reveal);
   let next = structuredClone(day);
+  // 이미 확정한 고객 중 가려진 채 저장된 사람도 엑셀과 대조해 채운다.
+  for (const item of next.list.filter((c) => c.source === "form" && needsCheck(c)))
+    next = invalidateAddress(next, item.id, reveal(item));
   next.imports = (next.imports || next.list.filter((item) => item.source === "form"))
-    .filter((item) => item.source === "form");
+    .filter((item) => item.source === "form")
+    .map(reveal);
   for (const form of forms) next = mergeCustomer(next, { ...form, verified: true });
   const clean = (name) => String(name || "").replace(/\s/g, "");
   const unmatched = [];

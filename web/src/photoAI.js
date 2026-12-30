@@ -1,4 +1,5 @@
 import {baseCustomer, normalizePhone, isValidPhone, isSafePhone, normalizeOcrAddress, mentionsOldSofaPickup} from './logic.js';
+import {normalizeStars,isMasked} from './unmask.js';
 import {DOCUMENT_TYPES} from './documentTypes.js';
 
 const MODEL='gemini-3.5-flash-lite';
@@ -37,21 +38,25 @@ export function normalizePhotoResult(result,file,targetDate=''){
   if(!result||![...Object.keys(DOCUMENT_TYPES),'contacts'].includes(result.kind)||!Array.isArray(result.customers))throw new Error('AI 사진 분석 결과의 형식이 올바르지 않습니다.');
   return result.customers.filter(row=>row&&typeof row==='object').map(row=>{
     const value=key=>typeof row[key]==='string'?row[key].trim():'';
+    // 가려진 번호(02-0000-****)는 걸 수 없으니 버린다.
+    const number=key=>isMasked(value(key))?'':normalizePhone(value(key));
+    const address=key=>normalizeOcrAddress(normalizeStars(value(key)));
     const isList=result.kind==='contacts';
-    const phone=normalizePhone(value('phone'));
-    const safePhone=normalizePhone(value('safePhone'));
-    const phone2=normalizePhone(value('phone2'));
+    const phone=number('phone');
+    const safePhone=number('safePhone');
+    const phone2=number('phone2');
     const validPhone=isValidPhone;
     const productRows=Array.isArray(row.productRows)?row.productRows.filter(x=>typeof x==='string'&&x.trim()).map(x=>x.trim()):[];
-    const fromAddr=normalizeOcrAddress(value('fromAddr'));
-    const toAddr=normalizeOcrAddress(value('toAddr'));
-    const visitAddr=result.kind==='move_install'?toAddr||normalizeOcrAddress(value('addr'))
-      :result.kind==='move_dismantle'?fromAddr||normalizeOcrAddress(value('addr'))
-      :normalizeOcrAddress(value('addr'));
+    const fromAddr=address('fromAddr');
+    const toAddr=address('toAddr');
+    const visitAddr=result.kind==='move_install'?toAddr||address('addr')
+      :result.kind==='move_dismantle'?fromAddr||address('addr')
+      :address('addr');
     return {...baseCustomer({
-      source:isList?'list':'form',verified:false,name:value('name'),
+      source:isList?'list':'form',verified:false,name:normalizeStars(value('name')),
       documentType:isList?'':result.kind,
-      addr:isList?'':visitAddr,
+      // 엑셀 주소는 의뢰서의 가려진 주소를 채울 때 대조한다.
+      addr:visitAddr,
       fromAddr:isList?'':fromAddr,toAddr:isList?'':toAddr,
       requestReason:isList?'':value('requestReason'),requestDetails:isList?'':value('requestDetails'),
       orderNo:isList?'':value('orderNo'),siteNo:isList?'':value('siteNo'),
@@ -73,15 +78,16 @@ export async function analyzePhoto(file,canvas,key,fetcher=fetch,targetDate='',w
   const prompt=[
     '이 사진은 소파 업무의 출고의뢰서, 반품의뢰서, 1회 사고조치 요청서, 실측 요청서, 이동(설치), 이동(해체), 또는 고객명·전화번호 엑셀 표 중 하나다.',
     '사진에 실제로 보이는 글자만 추출한다. 추측하거나 누락된 값을 만들어내지 않는다. 불명확한 값은 빈 문자열로 둔다.',
+    '의뢰서의 이름과 주소는 개인정보 보호를 위해 일부 글자가 *로 가려져 있을 수 있다(예: 김*수, 가나로***번길 ** (다라동, 마바아파트) ***동 ****호). *는 불명확한 값이 아니다. 가려진 글자를 추측하거나 빼지 말고, *를 보이는 위치와 개수 그대로 적는다.',
     'kind는 제목을 기준으로 dispatch=출고의뢰서, return=반품의뢰서, incident=1회 사고조치 요청서, measurement=실측, move_install=이동(설치), move_dismantle=이동(해체), contacts=엑셀 고객 번호 표 중 하나다. 비슷해 보여도 제목이 다르면 섞지 않는다.',
     '의뢰서 사진은 작업 방문 건마다 한 객체를 만든다. 엑셀 표만 여러 고객 행을 만든다.',
-    'name은 실제 방문지의 고객명이다. 사업소, 담당자, 기사 이름을 고객명으로 쓰지 않는다. 고객명이 관계 표현(예: 어머님)뿐이거나 불분명하면 빈 문자열로 두어 확인받는다.',
+    'name은 실제 방문지의 고객명이다. 사업소, 담당자, 기사 이름을 고객명으로 쓰지 않는다. 고객명이 관계 표현(예: 어머님)뿐이거나 읽을 수 없으면 빈 문자열로 두어 확인받는다.',
     'dispatch는 시공일과 고객 주소, 제품정보를 읽는다. return은 배송요청일과 배송지주소(회수할 곳), 반품사유, 제품정보를 읽는다.',
     'incident는 요청일, 고객 주소, 요청사유, 요청사항을 읽는다. measurement는 요청일, 설치주소(실측 방문지), 요청사항을 읽는다.',
     'move_install과 move_dismantle은 해체/철거주소를 fromAddr, 설치주소를 toAddr에 각각 적는다. move_install의 addr는 설치주소, move_dismantle의 addr는 해체/철거주소다. 두 주소를 합치지 않는다.',
     'installDate에는 문서 유형에 맞는 실제 방문 날짜만 YYYY-MM-DD로 적는다. 출고=시공일, 반품=배송요청일, 사고조치·실측·이동=요청일이다. 원시공일, 작성일, 사진 촬영일은 방문 날짜가 아니다.',
     targetDate?`선택한 방문 날짜는 ${targetDate}이다. 방문 날짜가 이 날짜와 달라도 의뢰서는 그대로 추출하고, installDate에는 문서에 적힌 실제 날짜를 적는다. 날짜를 읽을 수 없으면 빈 문자열로 둔다.`:'',
-    '엑셀 화면은 표의 모든 고객 행을 각각 한 객체로 만든다. 이름과 전화번호가 같은 행인지 확인한다. 표의 주소는 잘릴 수 있으므로 addr는 비운다.',
+    '엑셀 화면은 표의 모든 고객 행을 각각 한 객체로 만든다. 이름과 전화번호가 같은 행인지 확인한다. addr에는 같은 행의 설치주소를 동·호수까지 보이는 그대로 적는다. 주소가 칸 끝에서 잘렸으면 보이는 데까지만 적고 끝에 …를 붙인다. 이름이나 주소가 같은 행이 여러 번 나와도 합치지 않고 모두 적는다.',
     '실제 고객 번호는 의뢰서에서 추출하지 않는다. phone은 엑셀 고객 목록의 고객 번호만 적는다. 010 휴대폰뿐 아니라 02-123-4567 같은 지역번호 일반전화도 보이는 그대로 적는다. safePhone은 의뢰서의 0508 안심번호, phone2는 의뢰서의 두 번째 연락처(지역번호 일반전화 포함)다.',
     '전화번호는 사진에 보이는 숫자를 그대로 옮긴다. 읽을 수 없거나 없으면 빈 문자열로 두고, 010-0000-0000 같은 임의의 번호로 채우지 않는다.',
     'slot은 오전 am/오후 pm/지정 없음 any다. 제품이 여러 줄이면 productRows에 각각 넣고 prod는 첫 제품이다. 총 무게가 없으면 weight는 빈 문자열이다.',

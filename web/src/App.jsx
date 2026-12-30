@@ -24,6 +24,16 @@ import {
   cleanProductRows,
   productList,
 } from "./logic.js";
+import {
+  needsUnmask,
+  needsCheck,
+  missingNumbers,
+  nameMatches,
+  addressMatch,
+  maskCandidates,
+  unmaskCustomer,
+  pickContact,
+} from "./unmask.js";
 import { imageCanvas } from "./ocr.js";
 import { saveDocument, loadDocument, deleteDocuments } from "./imageStore.js";
 import {
@@ -985,6 +995,52 @@ export default function App({ keyGate = true }) {
           : x,
       ),
     );
+  // 가려진 이름·주소가 남았거나, 채웠지만 원본과 조금 다를 때 보여 줄 말
+  const excelRows = phoneCandidates.filter((x) => x.addr);
+  function maskNotice(c) {
+    if (needsUnmask(c)) {
+      if (busy) return "";
+      if (!excelRows.length) return "가려진 정보가 있어요. 엑셀 고객 목록 사진을 넣어 주세요.";
+      return maskCandidates(c, excelRows).length > 1
+        ? "엑셀에 비슷한 고객이 여러 명 있어요. 눌러서 골라 주세요."
+        : "엑셀에서 맞는 고객을 못 찾았어요. 눌러서 고르거나 직접 채워 주세요.";
+    }
+    if (missingNumbers(c.addr))
+      return busy
+        ? ""
+        : "주소에 번지나 동·호수가 빠진 것 같아요. 원본과 비교해 " +
+            (excelRows.length ? "엑셀에서 고르거나 직접 채워 주세요." : "직접 채워 주세요.");
+    return c.unmasked && !c.unmasked.sure
+      ? "엑셀로 채웠지만 가려진 모양이 조금 달라요. 원본과 비교해 주세요."
+      : "";
+  }
+  // 자동으로 못 채운 고객은 엑셀 행을 직접 고른다. 이름이 맞는 행을 위에 둔다.
+  function contactPicker(c, i) {
+    if (!needsCheck(c) || !excelRows.length) return null;
+    const likely = excelRows.filter((x) => nameMatches(c.name, x.name));
+    const rows = [...likely, ...excelRows.filter((x) => !likely.includes(x))].filter(
+      (x, n, all) =>
+        all.findIndex((y) => y.name === x.name && y.addr === x.addr && y.phone === x.phone) === n,
+    );
+    return (
+      <label className="field">
+        <span>엑셀에서 고객 고르기</span>
+        <select
+          value=""
+          onChange={(e) => patchPending(i, (x) => pickContact(x, rows[e.target.value]))}
+        >
+          <option value="" disabled>
+            고객을 골라 주세요
+          </option>
+          {rows.map((x, n) => (
+            <option key={x.id} value={n}>
+              {x.name} · {x.addr}
+            </option>
+          ))}
+        </select>
+      </label>
+    );
+  }
   // 추출 결과 확인의 입력칸 하나. 순서는 documentReviewFields(코스 복사 순서)를 따른다.
   function reviewField(c, i, k, label) {
     const select = (value, onChange, options) => (
@@ -1136,7 +1192,7 @@ export default function App({ keyGate = true }) {
   // 추출 결과 확인의 고객 번호: 직접 고친 값이 있으면 그것, 없으면 고객 번호 표에서 이름이 맞는 번호
   const reviewPhone = (c) =>
     c.phoneTouched ? c.phone : c.phone || previewExcelPhone(c.name);
-  function commit(items) {
+  async function commit(items) {
     const clean = (value) => String(value || "").replace(/\s/g, "");
     // 화면에 보이던 고객 번호를 그대로 저장한다. 번호가 정해진 고객에게는 표의 번호를 다시 붙이지 않는다.
     items = items.map(({ phoneTouched, ...c }) => ({
@@ -1145,18 +1201,40 @@ export default function App({ keyGate = true }) {
     }));
     const decided = new Set(items.filter((c) => c.phone).map((c) => clean(c.name)));
     const contacts = phoneCandidates.filter((x) => !decided.has(clean(x.name)));
-    const ready = items.filter((c) => c.name.trim() && c.addr.trim()),
-      missing = items.filter((c) => !c.name.trim() || !c.addr.trim());
-    if (missing.length) {
+    // 이름은 같지만 다른 집인 엑셀 행은 아직 안 넣은 의뢰서의 고객일 수 있어 남겨 둔다.
+    const otherHomes = phoneCandidates.filter(
+      (x) =>
+        decided.has(clean(x.name)) &&
+        x.addr &&
+        !items.some(
+          (c) => clean(c.name) === clean(x.name) && addressMatch(c.addr, x.addr),
+        ),
+    );
+    const masked = items.filter(needsUnmask).length;
+    if (masked || items.some((c) => !c.name.trim() || !c.addr.trim())) {
       setPending(items);
-      flash("고객명과 설치주소를 확인해 주세요.");
+      flash(
+        masked
+          ? `이름이나 주소가 *로 가려진 고객이 ${masked}명 있어요. 엑셀 사진을 넣거나 직접 채워 주세요.`
+          : "고객명과 설치주소를 확인해 주세요.",
+      );
       return;
     }
-    const imported = applyPhotoImports(day, [...ready, ...contacts]);
+    // 드물게 원래 번지가 없는 주소도 있어 막지는 않고 한 번 더 묻는다.
+    const incomplete = items.filter((c) => missingNumbers(c.addr));
+    if (
+      incomplete.length &&
+      !(await askConfirm(`번지나 동·호수가 빠진 것 같은 주소가 ${incomplete.length}건 있어요. 그대로 저장할까요?`, {
+        confirmLabel: "그대로 저장",
+        detail: `${incomplete.map((c) => c.name).join(", ")} 고객의 주소를 원본과 비교해 주세요.`,
+      }))
+    )
+      return;
+    const imported = applyPhotoImports(day, [...items, ...contacts]);
     const next = recommendOrder(imported.day);
     setDay(next);
     setPending([]);
-    setPhoneCandidates(imported.unmatched);
+    setPhoneCandidates([...imported.unmatched, ...otherHomes]);
     setStatus(
       imported.unmatched.length
         ? `선택한 날짜 의뢰서 ${imported.formsAdded}건 저장 · 고객 번호 ${imported.matched}건 연결. 나머지 번호는 의뢰서와 일치하지 않아 저장하지 않았어요.`
@@ -1316,6 +1394,24 @@ export default function App({ keyGate = true }) {
     }));
     runQueue();
   }
+  // 그 날짜 사진을 다 읽으면 가려진 이름·주소를 엑셀과 대조해 채운다.
+  // 엑셀이 여러 장일 수 있어, 비슷한 고객을 놓치지 않게 마지막 사진까지 기다린다.
+  const revealPending = (s) =>
+    s.queue.length
+      ? s
+      : { ...s, pending: s.pending.map((c) => unmaskCustomer(c, s.phoneCandidates)) };
+  // 확인할 의뢰서가 없을 때 들어온 고객 번호 표는 이미 확정한 고객에게 바로 연결한다.
+  function linkConfirmed(date) {
+    const s = sessionOf(importsRef.current, date);
+    if (s.queue.length || s.pending.length || !s.phoneCandidates.length || date !== dayRef.current.date)
+      return;
+    const imported = applyPhotoImports(dayRef.current, s.phoneCandidates);
+    dayRef.current = imported.day;
+    setDay(imported.day);
+    updateSession(date, (x) => ({ ...x, phoneCandidates: imported.unmatched }));
+    if (imported.matched)
+      flash(`고객 번호 ${imported.matched}건을 의뢰서 고객에게 연결했어요.`);
+  }
   async function runQueue() {
     if (queueRunning.current || !aiKey || !nextQueued(importsRef.current)) return;
     queueRunning.current = true;
@@ -1340,11 +1436,14 @@ export default function App({ keyGate = true }) {
             break;
           }
           done.failed++;
-          updateSession(date, (s) => ({
-            ...s,
-            queue: s.queue.filter((x) => x.imageId !== item.imageId),
-            failed: [...s.failed, { ...item, error: message }],
-          }));
+          updateSession(date, (s) =>
+            revealPending({
+              ...s,
+              queue: s.queue.filter((x) => x.imageId !== item.imageId),
+              failed: [...s.failed, { ...item, error: message }],
+            }),
+          );
+          linkConfirmed(date);
           continue;
         }
         const forms = customers
@@ -1356,23 +1455,15 @@ export default function App({ keyGate = true }) {
         done.forms += forms.length;
         done.otherDate += forms.filter((c) => c.installDate !== date).length;
         done.contacts += contacts.length;
-        const current = sessionOf(importsRef.current, date);
-        let candidates = [...current.phoneCandidates, ...contacts];
-        // 확인할 의뢰서가 없을 때 들어온 고객 번호 표는 이미 확정한 고객에게 바로 연결한다.
-        if (contacts.length && !forms.length && !current.pending.length && date === dayRef.current.date) {
-          const imported = applyPhotoImports(dayRef.current, candidates);
-          dayRef.current = imported.day;
-          setDay(imported.day);
-          candidates = imported.unmatched;
-          if (imported.matched)
-            flash(`고객 번호 ${imported.matched}건을 의뢰서 고객에게 연결했어요.`);
-        }
-        updateSession(date, (s) => ({
-          ...s,
-          queue: s.queue.filter((x) => x.imageId !== item.imageId),
-          pending: [...s.pending, ...forms],
-          phoneCandidates: candidates,
-        }));
+        updateSession(date, (s) =>
+          revealPending({
+            ...s,
+            queue: s.queue.filter((x) => x.imageId !== item.imageId),
+            pending: [...s.pending, ...forms],
+            phoneCandidates: [...s.phoneCandidates, ...contacts],
+          }),
+        );
+        linkConfirmed(date);
       }
     } finally {
       queueRunning.current = false;
@@ -1382,7 +1473,7 @@ export default function App({ keyGate = true }) {
       paused
         ? "앱으로 돌아오면 남은 사진을 이어서 읽어요."
         : done.forms || done.contacts
-          ? `${done.photos}장 AI 분석 · 의뢰서 고객 ${done.forms}건${done.otherDate ? ` · ${done.otherDate}건은 날짜가 달라요(확인 필요)` : ""}${done.contacts ? ` · 고객 번호 ${done.contacts}건은 이름 매칭에만 사용` : ""}`
+          ? `${done.photos}장 AI 분석 · 의뢰서 고객 ${done.forms}건${done.otherDate ? ` · ${done.otherDate}건은 날짜가 달라요(확인 필요)` : ""}${done.contacts ? ` · 엑셀 고객 ${done.contacts}줄과 대조` : ""}`
           : done.failed
             ? ""
             : "고객 정보를 찾지 못했어요. 더 선명한 사진을 넣거나 직접 입력해 주세요.",
@@ -1422,7 +1513,8 @@ export default function App({ keyGate = true }) {
       const read =
         customers.find(
           (item) =>
-            item.source === "form" && clean(item.name) === clean(c.name),
+            item.source === "form" &&
+            (clean(item.name) === clean(c.name) || nameMatches(item.name, c.name)),
         ) ||
         (customers.length === 1 && customers[0].source === "form"
           ? customers[0]
@@ -1656,6 +1748,7 @@ export default function App({ keyGate = true }) {
                           "review-item" +
                           (!c.name.trim() ||
                           (c.source !== "list" && !c.addr.trim()) ||
+                          needsCheck(c) ||
                           c.installDate !== day.date
                             ? " bad"
                             : "")
@@ -1674,6 +1767,9 @@ export default function App({ keyGate = true }) {
                               <DocBadge type={c.documentType} />
                             </span>
                             <small>{c.addr || "주소 확인 필요"}</small>
+                            {maskNotice(c) && (
+                              <small className="review-date-warn">{maskNotice(c)}</small>
+                            )}
                             {c.installDate !== day.date && (
                               <small className="review-date-warn">
                                 {c.installDate
@@ -1693,6 +1789,13 @@ export default function App({ keyGate = true }) {
                               원본 사진 보기
                             </button>
                           )}
+                          {c.unmasked && (
+                            <p className="review-source">
+                              엑셀과 대조해 채웠어요. 의뢰서에는 {c.unmasked.name} ·{" "}
+                              {c.unmasked.addr}
+                            </p>
+                          )}
+                          {contactPicker(c, i)}
                           <label className="field">
                             <span>문서 종류</span>
                             <select

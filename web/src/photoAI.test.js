@@ -14,13 +14,13 @@ test('선택한 날짜와 다른 의뢰서도 날짜를 그대로 두고 추출�
   assert.equal(rows[0].phone,'');
 });
 
-test('AI가 읽은 고객 목록은 행별 고객 번호만 연결하고 잘린 주소는 버린다',()=>{
+test('AI가 읽은 고객 목록은 행별 고객 번호와 대조용 주소를 함께 읽는다',()=>{
   const rows=normalizePhotoResult({kind:'contacts',customers:[
     {name:'김예시',phone:'010 1234 5678',addr:'서울 강남구 ...'},
     {name:'이보기',phone:'010-1000-0006',addr:'경기 수원시 ...'},
   ]},'엑셀.jpg');
   assert.deepEqual(rows.map(row=>[row.name,row.phone,row.addr,row.source]),[
-    ['김예시','010-1234-5678','','list'],['이보기','010-1000-0006','','list'],
+    ['김예시','010-1234-5678','서울 강남구 ...','list'],['이보기','010-1000-0006','경기 수원시 ...','list'],
   ]);
 });
 
